@@ -1,0 +1,20 @@
+experiment 1: two voices, two microphones
+mic1 purity_dB 4.755016 closest_source 1
+mic2 purity_dB 6.469305 closest_source 2
+out1 purity_dB 27.982398 closest_source 2
+out2 purity_dB 43.255643 closest_source 1
+out1 checksum 0.0001437994
+out2 checksum 0.0000365398
+experiment 2: one voice only, separator still asked for two
+out1 correlation_with_voice 0.999998
+out2 correlation_with_voice -0.001047
+out2 is microphone hiss amplified by_dB 55.222
+eigenvalues 1.2500258386 0.000003004918
+out2 checksum 0.0007449114
+experiment 3: microphone difference against purity of the worse output
+difference 1.000 worst_purity_dB 27.982398
+difference 0.300 worst_purity_dB 27.996211
+difference 0.100 worst_purity_dB 28.097268
+difference 0.030 worst_purity_dB 29.249702
+difference 0.010 worst_purity_dB 32.186193
+difference 0.003 worst_purity_dB 11.185671

@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signal source separation</title>
+<meta name="claude:search" content="An interactive demo of blind source separation on synthetic voices. One section mixes two voices into two microphones and separates them with independent component analysis; another separates two voices from one microphone by fitting a moving harmonic grid to each pitch. Play each signal, change how alike the microphones are or how far apart the pitches are, and read the scores against the known answer. Related to the cocktail party problem, FastICA and harmonic sieve pitch tracking.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap">
+<style>
+/* Layout idea: a bench instrument. One panel per method, controls above its plot, scores below. */
+:root {
+  --bg: #eef1ee;
+  --panel: #ffffff;
+  --ink: #16211e;
+  --muted: #5b6b66;
+  --line: #cdd6d1;
+  --p1: #c8384c;
+  --p2: #138a7c;
+  --p3: #2f66a8;
+  --decoded: #b97800;
+  --font-display: "IBM Plex Sans Condensed", "Arial Narrow", sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0e1513;
+    --panel: #151e1b;
+    --ink: #e4ebe8;
+    --muted: #94a39e;
+    --line: #2b3834;
+    --p1: #f0697b;
+    --p2: #3cc4b3;
+    --p3: #6fa3e6;
+    --decoded: #f0b53a;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1513;
+  --panel: #151e1b;
+  --ink: #e4ebe8;
+  --muted: #94a39e;
+  --line: #2b3834;
+  --p1: #f0697b;
+  --p2: #3cc4b3;
+  --p3: #6fa3e6;
+  --decoded: #f0b53a;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.5;
+}
+main {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 24px 16px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+h1 {
+  font-family: var(--font-display);
+  font-size: 30px;
+  line-height: 1.15;
+  margin: 0;
+  text-wrap: balance;
+}
+h2 {
+  font-family: var(--font-display);
+  font-size: 18px;
+  margin: 0;
+  text-wrap: balance;
+}
+p { margin: 0; max-width: 65ch; }
+.lede { color: var(--muted); }
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 16px;
+}
+.controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 16px 24px;
+  align-items: start;
+}
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field label, .field .label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.readout {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  min-height: 2.9em;
+}
+input[type="range"] { width: 100%; accent-color: var(--ink); }
+button {
+  font: inherit;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--ink);
+  border-radius: 4px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+button:hover { background: var(--bg); }
+button:focus-visible, input:focus-visible {
+  outline: 2px solid var(--decoded);
+  outline-offset: 2px;
+}
+button.primary { background: var(--ink); color: var(--panel); }
+button.primary:hover { opacity: 0.88; background: var(--ink); }
+button:disabled { opacity: 0.45; cursor: default; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.switches { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.switches button {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  padding: 6px 4px;
+  border-color: var(--line);
+  border-left-width: 5px;
+  color: var(--muted);
+}
+.switches button[aria-pressed="true"] { color: var(--ink); border-color: var(--sw); }
+.switches button[aria-pressed="false"] { text-decoration: line-through; }
+.check { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+.status { font-size: 13px; color: var(--muted); min-height: 1.5em; }
+.scopes {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+}
+.scopes .wide { grid-column: 1 / -1; }
+@media (max-width: 720px) {
+  .scopes { grid-template-columns: minmax(0, 1fr); }
+}
+.scope { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.scope p { font-size: 14px; color: var(--muted); }
+canvas { display: block; width: 100%; border-radius: 4px; }
+#cScope { height: 300px; }
+#cField { height: 300px; }
+#cRaster { height: 190px; }
+#cSep { height: 280px; }
+#cGrid { height: 260px; }
+.sep { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.sep .row { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: end; }
+.sep .row .field { flex: 1 1 260px; }
+.sep ul { margin: 0; padding-left: 20px; max-width: 65ch; font-size: 14px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--muted); }
+.legend span::before {
+  content: "";
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  margin-right: 6px;
+  vertical-align: middle;
+  background: var(--c);
+}
+ol.try { margin: 0; padding-left: 20px; max-width: 65ch; display: flex; flex-direction: column; gap: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <header class="field">
+    <h1>Signal source separation</h1>
+    <p class="lede">Two ways to pull mixed voices apart. Both are tested on mixtures the page makes itself, so the right answer is known and each method can be scored.</p>
+  </header>
+
+  <section class="panel sep" aria-label="Voice separator">
+    <h2>Separating two mixed voices</h2>
+    <p>Two synthetic voices, each a larynx buzz shaped by mouth resonances, reach two microphones as two different blends. The separator sees only the microphones. It whitens them, then finds the one rotation that makes the outputs least like random noise.</p>
+    <div class="row">
+      <div class="field">
+        <span class="label">What is in the room</span>
+        <div class="buttons">
+          <button id="sepTwo" type="button" aria-pressed="true">Two voices</button>
+          <button id="sepOne" type="button" aria-pressed="false">One voice only</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="sepDiff">How different the two microphones are</label>
+        <input id="sepDiff" type="range" min="0" max="1000" step="1" value="1000">
+        <div id="sepDiffOut" class="readout" style="min-height:1.5em"></div>
+      </div>
+    </div>
+    <div class="field">
+      <span class="label">Listen</span>
+      <div id="sepPlay" class="buttons"></div>
+      <div id="sepStatus" class="status" role="status"></div>
+    </div>
+    <canvas id="cSep" role="img" aria-label="Waveforms of the two microphone signals and the two separated outputs over two seconds"></canvas>
+    <div id="sepOut" class="readout"></div>
+    <ul>
+      <li>Purity is how much stronger one voice is than the other in a signal. 20 dB means 100 to 1 in power.</li>
+      <li>The separator always returns two outputs. Choose One voice only: the second output is microphone hiss turned up, and nothing in the method says so.</li>
+      <li>It needs at least as many microphones as voices. A single recording gives this method nothing to work with.</li>
+      <li>The scores exist only because the voices here were made by the page, so the right answer is known.</li>
+    </ul>
+  </section>
+
+  <section class="panel sep" aria-label="Moving-grid separator">
+    <h2>One microphone: sorting harmonics onto moving grids</h2>
+    <p>A voice's harmonics sit at whole multiples of its pitch, so they form a grid with levels n × Δ(t), where Δ(t) is the pitch at that moment. About sixty times a second the page fits the best grid to the sound, removes it, fits a second, then gives each frequency to the grid it sits closest to.</p>
+    <div class="row">
+      <div class="field">
+        <span class="label">What is in the room</span>
+        <div class="buttons">
+          <button id="gridTwo" type="button" aria-pressed="true">Two voices</button>
+          <button id="gridOne" type="button" aria-pressed="false">One voice only</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="gridPitch">Pitch of the higher voice (the lower one stays at 110 Hz)</label>
+        <input id="gridPitch" type="range" min="130" max="270" step="1" value="150">
+        <div id="gridPitchOut" class="readout" style="min-height:1.5em"></div>
+      </div>
+    </div>
+    <div class="field">
+      <span class="label">Listen</span>
+      <div id="gridPlay" class="buttons"></div>
+      <div id="gridStatus" class="status" role="status"></div>
+    </div>
+    <canvas id="cGrid" role="img" aria-label="Pitch against time: the true pitch of each voice as a line and the grid spacing the page found as dots"></canvas>
+    <div class="legend">
+      <span style="--c: var(--muted)">true pitch</span>
+      <span style="--c: var(--p1)">found, lower grid</span>
+      <span style="--c: var(--p3)">found, higher grid</span>
+    </div>
+    <div id="gridOut" class="readout"></div>
+    <ul>
+      <li>Match is how closely an output follows the true voice. 0 dB is what you get from the raw mix; higher is better.</li>
+      <li>Set the higher voice to 220 Hz, an octave above the lower one. Every level of one grid lies on the other, and the method fails.</li>
+      <li>Finding one grid does not prove one voice. With two voices present, the page still finds only one in many frames.</li>
+      <li>Sounds without pitch, like s, f and t, have no grid. These test voices have none, so real speech will do worse.</li>
+    </ul>
+  </section>
+
+</main>
+
+<script id="separator">
+/* Blind source separation. A port of Separate.hs: same arithmetic, same order. */
+(function (root) {
+  var SR = 16000, N = 32000, HISS = 0.003, ITER = 100;
+  function noiseGen(seed) {
+    var s = seed >>> 0;
+    return function () { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 2147483648 - 1; };
+  }
+  function mean(x) { var t = 0; for (var i = 0; i < x.length; i++) t += x[i]; return t / x.length; }
+  function standardise(x) {
+    var n = x.length, m = mean(x), v = 0, i, o = new Float64Array(n);
+    for (i = 0; i < n; i++) { var d = x[i] - m; v += d * d; }
+    var sd = Math.sqrt(v / n);
+    for (i = 0; i < n; i++) o[i] = (x[i] - m) / sd;
+    return o;
+  }
+  function inner(x, y) { var t = 0; for (var i = 0; i < x.length; i++) t += x[i] * y[i]; return t / x.length; }
+
+  var LOW = { pitch: 110, vibrato: 5.0, formants: [[700, 110], [1220, 120], [2600, 160]], syllable: 2.3, phase0: 0, breath: 12345 };
+  var HIGH = { pitch: 210, vibrato: 5.7, formants: [[310, 90], [2020, 130], [2960, 170]], syllable: 3.1, phase0: 1, breath: 67890 };
+
+  function voice(v) {
+    var src = new Float64Array(N), nz = noiseGen(v.breath), p = 0, n, t;
+    for (n = 0; n < N; n++) {
+      t = n / SR;
+      p += v.pitch * (1 + 0.03 * Math.sin(2 * Math.PI * v.vibrato * t)) / SR;
+      src[n] = (2 * (p - Math.floor(p)) - 1) + 0.02 * nz();
+    }
+    var tract = new Float64Array(N);
+    v.formants.forEach(function (fb, idx) {
+      var r = Math.exp(-Math.PI * fb[1] / SR), a1 = 2 * r * Math.cos(2 * Math.PI * fb[0] / SR), a2 = r * r;
+      var y1 = 0, y2 = 0;
+      for (var i = 0; i < N; i++) {
+        var y = src[i] + a1 * y1 - a2 * y2;
+        tract[i] = idx === 0 ? y : tract[i] + y;
+        y2 = y1; y1 = y;
+      }
+    });
+    for (n = 0; n < N; n++) {
+      t = n / SR;
+      var e = 0.5 * (1 + Math.sin(2 * Math.PI * v.syllable * t + v.phase0));
+      tract[n] = (0.15 + 0.85 * e * e) * tract[n];
+    }
+    return standardise(tract);
+  }
+
+  function mixingMatrix(d) { return [[1, 0.6], [1 - 0.5 * d, 0.6 + 0.4 * d]]; }
+  function mix(m, s1, s2) {
+    var x1 = new Float64Array(N), x2 = new Float64Array(N), n1 = noiseGen(111), n2 = noiseGen(222);
+    for (var i = 0; i < N; i++) {
+      x1[i] = m[0][0] * s1[i] + m[0][1] * s2[i] + HISS * n1();
+      x2[i] = m[1][0] * s1[i] + m[1][1] * s2[i] + HISS * n2();
+    }
+    return [x1, x2];
+  }
+
+  function separate(mics) {
+    var x1 = mics[0], x2 = mics[1], n = x1.length, i;
+    var m1 = mean(x1), m2 = mean(x2), c1 = new Float64Array(n), c2 = new Float64Array(n);
+    for (i = 0; i < n; i++) { c1[i] = x1[i] - m1; c2[i] = x2[i] - m2; }
+    var c11 = inner(c1, c1), c12 = inner(c1, c2), c22 = inner(c2, c2);
+    var half = (c11 - c22) / 2;
+    var l1 = (c11 + c22) / 2 + Math.sqrt(half * half + c12 * c12);
+    var l2 = (c11 * c22 - c12 * c12) / l1;
+    var vx = l1 - c22, vy = c12, vm = Math.sqrt(vx * vx + vy * vy); vx /= vm; vy /= vm;
+    var k1 = 1 / Math.sqrt(l1), k2 = 1 / Math.sqrt(l2);
+    var z1 = new Float64Array(n), z2 = new Float64Array(n);
+    for (i = 0; i < n; i++) { z1[i] = k1 * (vx * c1[i] + vy * c2[i]); z2[i] = k2 * (vx * c2[i] - vy * c1[i]); }
+    var wx = 0.6, wy = 0.8;
+    for (var it = 0; it < ITER; it++) {
+      var ax = 0, ay = 0, gs = 0;
+      for (i = 0; i < n; i++) {
+        var g = Math.tanh(wx * z1[i] + wy * z2[i]);
+        ax += z1[i] * g; ay += z2[i] * g; gs += 1 - g * g;
+      }
+      var gm = gs / n, nx = ax / n - gm * wx, ny = ay / n - gm * wy, nm = Math.sqrt(nx * nx + ny * ny);
+      wx = nx / nm; wy = ny / nm;
+    }
+    if (wx < 0 || (wx === 0 && wy < 0)) { wx = -wx; wy = -wy; }
+    var y1 = new Float64Array(n), y2 = new Float64Array(n);
+    for (i = 0; i < n; i++) { y1[i] = wx * z1[i] + wy * z2[i]; y2[i] = wx * z2[i] - wy * z1[i]; }
+    return { out: [y1, y2], eig: [l1, l2] };
+  }
+
+  function dB(r) { return 10 * Math.log10(r); }
+  function purity(s1, s2, y) {
+    var ys = standardise(y), c1 = inner(ys, s1), c2 = inner(ys, s2);
+    return Math.abs(c1) >= Math.abs(c2) ? { dB: dB(c1 * c1 / (c2 * c2)), k: 1 } : { dB: dB(c2 * c2 / (c1 * c1)), k: 2 };
+  }
+  function checksum(y) { var t = 0; for (var k = 0; k < y.length; k++) t += y[k] * ((k % 7) + 1); return t / y.length; }
+
+  root.Separator = { SR: SR, N: N, LOW: LOW, HIGH: HIGH, voice: voice, mixingMatrix: mixingMatrix, mix: mix,
+    separate: separate, purity: purity, checksum: checksum, standardise: standardise, inner: inner, dB: dB };
+})(typeof window !== "undefined" ? window : globalThis);
+</script>
+
+<script>
+(function () {
+  var S = window.Separator, $ = function (id) { return document.getElementById(id); };
+  var s1 = S.voice(S.LOW), s2 = S.voice(S.HIGH), silent = new Float64Array(S.N);
+  var twoVoices = true, state = null, actx = null, playing = null, pending = false;
+
+  function sliderToDiff(v) { return Math.pow(10, -3 + 3 * v / 1000); }   // 0.001 to 1
+
+  function compute() {
+    var d = sliderToDiff(+$("sepDiff").value);
+    var mics = twoVoices ? S.mix(S.mixingMatrix(d), s1, s2) : S.mix([[1, 0], [0.5, 0]], s1, silent);
+    var res = S.separate(mics);
+    state = { d: d, mics: mics, out: res.out, eig: res.eig };
+    var f1 = function (x) { return x.toFixed(1); };
+    var name = function (k) { return k === 1 ? "low voice" : "high voice"; };
+    $("sepDiff").disabled = !twoVoices;
+    $("sepDiffOut").textContent = twoVoices ? (d * 100 >= 10 ? (d * 100).toFixed(0) : (d * 100).toFixed(1)) + "% different" : "not used with one voice";
+    if (twoVoices) {
+      var p = [mics[0], mics[1], res.out[0], res.out[1]].map(function (y) { return S.purity(s1, s2, y); });
+      state.kinds = p.map(function (q) { return q.k; });
+      $("sepOut").innerHTML =
+        "microphone 1: " + f1(p[0].dB) + " dB toward the " + name(p[0].k) + "<br>" +
+        "microphone 2: " + f1(p[1].dB) + " dB toward the " + name(p[1].k) + "<br>" +
+        "output 1: " + f1(p[2].dB) + " dB, the " + name(p[2].k) + "<br>" +
+        "output 2: " + f1(p[3].dB) + " dB, the " + name(p[3].k);
+    } else {
+      var c1 = S.inner(S.standardise(res.out[0]), s1), c2 = S.inner(S.standardise(res.out[1]), s1);
+      state.kinds = [1, 1, 1, 0];
+      $("sepOut").innerHTML =
+        "output 1: correlation " + Math.abs(c1).toFixed(3) + " with the voice<br>" +
+        "output 2: correlation " + Math.abs(c2).toFixed(3) + " with the voice<br>" +
+        "output 2 is microphone hiss made " + f1(S.dB(1 / res.eig[1])) + " dB louder";
+    }
+    draw();
+  }
+
+  function draw() {
+    var canvas = $("cSep"), dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    var ctx = canvas.getContext("2d"), cs = getComputedStyle(document.documentElement);
+    var col = function (k) { return cs.getPropertyValue("--" + k).trim(); };
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = col("bg"); ctx.fillRect(0, 0, w, h);
+    var rows = [["mic 1", state.mics[0], col("muted")], ["mic 2", state.mics[1], col("muted")],
+                ["out 1", state.out[0], null], ["out 2", state.out[1], null]];
+    var kindCol = function (k) { return k === 1 ? col("p1") : (k === 2 ? col("p3") : col("decoded")); };
+    rows[2][2] = kindCol(state.kinds[2]); rows[3][2] = kindCol(state.kinds[3]);
+    var padL = 54, padR = 10, rowH = h / 4, pw = w - padL - padR;
+    ctx.font = '12px "IBM Plex Mono", ui-monospace, Menlo, monospace'; ctx.textBaseline = "middle"; ctx.textAlign = "right";
+    rows.forEach(function (r, ri) {
+      var y = r[1], mid = rowH * (ri + 0.5), peak = 1e-12, i;
+      for (i = 0; i < y.length; i++) { var a = Math.abs(y[i]); if (a > peak) peak = a; }
+      var amp = (rowH / 2 - 5) / peak;
+      ctx.fillStyle = col("muted"); ctx.fillText(r[0], padL - 8, mid);
+      ctx.strokeStyle = col("line"); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, mid); ctx.lineTo(padL + pw, mid); ctx.stroke();
+      ctx.strokeStyle = r[2]; ctx.beginPath();
+      var per = y.length / pw;
+      for (var px = 0; px < pw; px++) {
+        var lo = Infinity, hi = -Infinity, a0 = Math.floor(px * per), a1 = Math.floor((px + 1) * per);
+        for (i = a0; i < a1; i++) { if (y[i] < lo) lo = y[i]; if (y[i] > hi) hi = y[i]; }
+        ctx.moveTo(padL + px + 0.5, mid - hi * amp); ctx.lineTo(padL + px + 0.5, mid - lo * amp);
+      }
+      ctx.stroke();
+    });
+  }
+
+  function play(label, y) {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error("this browser has no Web Audio");
+      if (!actx) actx = new AC();
+      if (actx.state === "suspended") actx.resume();
+      if (playing) { try { playing.stop(); } catch (e) {} }
+      var buf = actx.createBuffer(1, y.length, S.SR), ch = buf.getChannelData(0), peak = 1e-12, i;
+      for (i = 0; i < y.length; i++) { var a = Math.abs(y[i]); if (a > peak) peak = a; }
+      for (i = 0; i < y.length; i++) ch[i] = 0.6 * y[i] / peak;
+      var src = actx.createBufferSource();
+      src.buffer = buf; src.connect(actx.destination); src.start();
+      playing = src;
+      $("sepStatus").textContent = "Playing " + label + " (2 seconds).";
+      src.onended = function () { if (playing === src) $("sepStatus").textContent = ""; };
+    } catch (err) {
+      $("sepStatus").textContent = "Sound could not start: " + err.message + ".";
+    }
+  }
+
+  var buttons = [
+    ["sepPlayLow", "Low voice alone", function () { return s1; }],
+    ["sepPlayHigh", "High voice alone", function () { return s2; }],
+    ["sepPlayM1", "Microphone 1", function () { return state.mics[0]; }],
+    ["sepPlayM2", "Microphone 2", function () { return state.mics[1]; }],
+    ["sepPlayO1", "Output 1", function () { return state.out[0]; }],
+    ["sepPlayO2", "Output 2", function () { return state.out[1]; }]
+  ];
+  buttons.forEach(function (b) {
+    var el = document.createElement("button");
+    el.type = "button"; el.id = b[0]; el.textContent = b[1];
+    el.addEventListener("click", function () { play(b[1].toLowerCase(), b[2]()); });
+    $("sepPlay").appendChild(el);
+  });
+
+  function setMode(two) {
+    twoVoices = two;
+    $("sepTwo").setAttribute("aria-pressed", two ? "true" : "false");
+    $("sepOne").setAttribute("aria-pressed", two ? "false" : "true");
+    $("sepTwo").classList.toggle("primary", two);
+    $("sepOne").classList.toggle("primary", !two);
+    $("sepPlayHigh").disabled = !two;
+    compute();
+  }
+  $("sepTwo").addEventListener("click", function () { setMode(true); });
+  $("sepOne").addEventListener("click", function () { setMode(false); });
+  $("sepDiff").addEventListener("input", function () {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(function () { pending = false; compute(); });
+  });
+  window.addEventListener("resize", function () { if (state) draw(); });
+  new MutationObserver(function () { if (state) draw(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  setMode(true);
+})();
+</script>
+
+<script id="sieve">
+/* Moving-grid separation from ONE microphone.
+   A voiced sound has its harmonics on a grid  L_n(t) = n * Delta(t),  Delta = pitch.
+   Per short frame: fit the grid that best explains the spectrum, remove it, fit a second.
+   Then give each frequency bin to the grid it sits closest to, and resynthesise. */
+(function (root) {
+  var SR = 16000, W = 1024, HOP = 256, HALF = W / 2, BIN = SR / W;
+  var FMAX = 3500, DMIN = 70, DMAX = 320, DSTEP = 0.5;
+  var SIGMA = 20;          // Hz: how close to a grid level counts as "on" it
+  var TAU = 0.45;          // second grid must score this fraction of the first to count
+  var MIN_RATIO = 0.085;   // and differ from the first by about 6 percent (log2 units)
+
+  var win = new Float64Array(W), n;
+  for (n = 0; n < W; n++) win[n] = 0.5 * (1 - Math.cos(2 * Math.PI * n / W));
+
+  var rev = new Uint16Array(W), cosT = new Float64Array(HALF), sinT = new Float64Array(HALF);
+  (function () {
+    var bits = Math.round(Math.log2(W));
+    for (var i = 0; i < W; i++) {
+      var r = 0;
+      for (var b = 0; b < bits; b++) if (i & (1 << b)) r |= 1 << (bits - 1 - b);
+      rev[i] = r;
+    }
+    for (var k = 0; k < HALF; k++) { cosT[k] = Math.cos(2 * Math.PI * k / W); sinT[k] = Math.sin(2 * Math.PI * k / W); }
+  })();
+
+  function fft(re, im, inverse) {
+    var i, j, k, size, half, step, tr, ti, wr, wi, t;
+    for (i = 0; i < W; i++) {
+      j = rev[i];
+      if (j > i) { t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+    }
+    for (size = 2; size <= W; size *= 2) {
+      half = size / 2; step = W / size;
+      for (i = 0; i < W; i += size) {
+        for (j = 0, k = 0; j < half; j++, k += step) {
+          wr = cosT[k]; wi = inverse ? sinT[k] : -sinT[k];
+          tr = re[i + j + half] * wr - im[i + j + half] * wi;
+          ti = re[i + j + half] * wi + im[i + j + half] * wr;
+          re[i + j + half] = re[i + j] - tr; im[i + j + half] = im[i + j] - ti;
+          re[i + j] += tr; im[i + j] += ti;
+        }
+      }
+    }
+    if (inverse) for (i = 0; i < W; i++) { re[i] /= W; im[i] /= W; }
+  }
+
+  function interp(a, f) {
+    var p = f / BIN, k = Math.floor(p), t = p - k;
+    return a[k] * (1 - t) + a[k + 1] * t;
+  }
+
+  // How well a grid of spacing delta explains spectrum a: energy on the levels
+  // minus energy halfway between them, averaged per level.
+  function gridScore(a, delta) {
+    var H = Math.floor(FMAX / delta), s = 0;
+    for (var m = 1; m <= H; m++) s += interp(a, m * delta) - interp(a, (m - 0.5) * delta);
+    return s / H;
+  }
+
+  function bestGrid(a) {
+    var count = Math.floor((DMAX - DMIN) / DSTEP) + 1, sc = new Float64Array(count), bi = 0, i;
+    for (i = 0; i < count; i++) { sc[i] = gridScore(a, DMIN + i * DSTEP); if (sc[i] > sc[bi]) bi = i; }
+    var delta = DMIN + bi * DSTEP;
+    if (bi > 0 && bi < count - 1) {
+      var den = sc[bi - 1] - 2 * sc[bi] + sc[bi + 1];
+      if (den < 0) delta += DSTEP * 0.5 * (sc[bi - 1] - sc[bi + 1]) / den;
+    }
+    return { delta: delta, score: sc[bi] };
+  }
+
+  function gridDistance(f, delta) {
+    var m = Math.round(f / delta);
+    if (m < 1) m = 1;
+    return Math.abs(f - m * delta);
+  }
+
+  function median(v) {
+    var s = Array.prototype.slice.call(v).sort(function (p, q) { return p - q; });
+    return s.length ? s[Math.floor(s.length / 2)] : NaN;
+  }
+
+  function analyse(x) {
+    var N = x.length, frames = [], start, k, i;
+    for (start = 0; start + W <= N; start += HOP) {
+      var re = new Float64Array(W), im = new Float64Array(W);
+      for (n = 0; n < W; n++) re[n] = x[start + n] * win[n];
+      fft(re, im, false);
+      var a = new Float64Array(HALF + 1);
+      for (k = 0; k <= HALF; k++) a[k] = Math.sqrt(Math.sqrt(re[k] * re[k] + im[k] * im[k]));
+      var g1 = bestGrid(a), a2 = new Float64Array(HALF + 1);
+      for (k = 0; k <= HALF; k++) {
+        var d = gridDistance(k * BIN, g1.delta);
+        a2[k] = a[k] * (1 - Math.exp(-(d / SIGMA) * (d / SIGMA)));
+      }
+      var g2 = bestGrid(a2);
+      var two = g2.score > TAU * g1.score && Math.abs(Math.log2(g2.delta / g1.delta)) > MIN_RATIO;
+      frames.push({ start: start, re: re, im: im, a: a, g1: g1, g2: g2, two: two });
+    }
+
+    // Name the grids "low" and "high" by pitch, using the frames where two were found.
+    var lows = [], highs = [], twoCount = 0;
+    frames.forEach(function (f) {
+      if (f.two) { twoCount++; lows.push(Math.min(f.g1.delta, f.g2.delta)); highs.push(Math.max(f.g1.delta, f.g2.delta)); }
+    });
+    var mLow = median(lows), mHigh = median(highs);
+    var low = new Float64Array(frames.length), high = new Float64Array(frames.length);
+    frames.forEach(function (f, fi) {
+      if (f.two) { low[fi] = Math.min(f.g1.delta, f.g2.delta); high[fi] = Math.max(f.g1.delta, f.g2.delta); }
+      else if (twoCount === 0 || Math.abs(f.g1.delta - mLow) <= Math.abs(f.g1.delta - mHigh)) { low[fi] = f.g1.delta; high[fi] = NaN; }
+      else { low[fi] = NaN; high[fi] = f.g1.delta; }
+    });
+
+    // Give each bin to the nearer grid and overlap-add the two results.
+    var outs = [new Float64Array(N), new Float64Array(N)];
+    frames.forEach(function (f, fi) {
+      var deltas = [low[fi], high[fi]], w = [0, 0], src, r, m;
+      var parts = [[new Float64Array(W), new Float64Array(W)], [new Float64Array(W), new Float64Array(W)]];
+      for (k = 0; k <= HALF; k++) {
+        for (src = 0; src < 2; src++) {
+          if (deltas[src] !== deltas[src]) { w[src] = 0; continue; }      // NaN: no such grid in this frame
+          r = gridDistance(k * BIN, deltas[src]) / SIGMA;
+          w[src] = Math.exp(-r * r);
+        }
+        for (src = 0; src < 2; src++) {
+          m = w[src] / (w[0] + w[1] + 0.05);
+          parts[src][0][k] = f.re[k] * m; parts[src][1][k] = f.im[k] * m;
+          if (k > 0 && k < HALF) { parts[src][0][W - k] = f.re[W - k] * m; parts[src][1][W - k] = f.im[W - k] * m; }
+        }
+      }
+      for (src = 0; src < 2; src++) {
+        fft(parts[src][0], parts[src][1], true);
+        for (i = 0; i < W; i++) outs[src][f.start + i] += parts[src][0][i] / 2;   // Hann at 4x overlap sums to 2
+      }
+    });
+
+    var times = new Float64Array(frames.length);
+    frames.forEach(function (f, fi) { times[fi] = (f.start + W / 2) / SR; });
+    return { outs: outs, low: low, high: high, times: times, twoFraction: twoCount / frames.length,
+             frames: frames, medianLow: median(Array.prototype.filter.call(low, function (v) { return v === v; })),
+             medianHigh: median(Array.prototype.filter.call(high, function (v) { return v === v; })) };
+  }
+
+  // Match to a known true signal, in dB. 0 dB means no better than the raw two-voice mix
+  // when both voices are equally loud. Edges are skipped because the frames taper there.
+  function matchDb(y, s) {
+    var ys = 0, ss = 0, yy = 0, i, a = W, b = y.length - W;
+    for (i = a; i < b; i++) { ys += y[i] * s[i]; ss += s[i] * s[i]; yy += y[i] * y[i]; }
+    if (ss === 0 || yy === 0) return -Infinity;
+    var target = ys * ys / ss, error = yy - target;
+    return 10 * Math.log10(target / error);
+  }
+
+  root.Sieve = { analyse: analyse, matchDb: matchDb, SR: SR, W: W, HOP: HOP, BIN: BIN, FMAX: FMAX, gridScore: gridScore };
+})(typeof window !== "undefined" ? window : globalThis);
+</script>
+
+<script>
+(function () {
+  var S = window.Separator, V = window.Sieve, $ = function (id) { return document.getElementById(id); };
+  var LOW_PITCH = 110, sLow = S.voice(S.LOW), sHigh = null, two = true, st = null, actx = null, playing = null, pending = false;
+
+  function compute() {
+    var p = +$("gridPitch").value, i;
+    sHigh = S.voice(Object.assign({}, S.HIGH, { pitch: p }));
+    var x = new Float64Array(S.N);
+    for (i = 0; i < S.N; i++) x[i] = sLow[i] + (two ? sHigh[i] : 0);
+    var r = V.analyse(x);
+    st = { p: p, x: x, r: r };
+    $("gridPitch").disabled = !two;
+    $("gridPitchOut").textContent = two ? p + " Hz, " + (p / LOW_PITCH).toFixed(2) + " times the lower voice" : "not used with one voice";
+    var f1 = function (v) { return v === -Infinity ? "silent" : v.toFixed(1) + " dB"; };
+    var pct = (100 * r.twoFraction).toFixed(0) + "%";
+    if (two) {
+      $("gridOut").innerHTML =
+        "grids found near " + r.medianLow.toFixed(1) + " and " + (r.medianHigh === r.medianHigh ? r.medianHigh.toFixed(1) : "none") +
+        " Hz (true " + LOW_PITCH + " and " + p + ")<br>" +
+        "two grids found in " + pct + " of frames<br>" +
+        "lower voice: match " + f1(V.matchDb(r.outs[0], sLow)) + " (raw mix " + f1(V.matchDb(x, sLow)) + ")<br>" +
+        "higher voice: match " + f1(V.matchDb(r.outs[1], sHigh)) + " (raw mix " + f1(V.matchDb(x, sHigh)) + ")";
+    } else {
+      $("gridOut").innerHTML =
+        "one grid found near " + r.medianLow.toFixed(1) + " Hz (true " + LOW_PITCH + ")<br>" +
+        "a second grid reported in " + pct + " of frames<br>" +
+        "output for the lower grid: match " + f1(V.matchDb(r.outs[0], sLow)) + "<br>" +
+        "output for the higher grid: " + f1(V.matchDb(r.outs[1], sLow));
+    }
+    draw();
+  }
+
+  function draw() {
+    var canvas = $("cGrid"), dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    var ctx = canvas.getContext("2d"), cs = getComputedStyle(document.documentElement);
+    var col = function (k) { return cs.getPropertyValue("--" + k).trim(); };
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = col("bg"); ctx.fillRect(0, 0, w, h);
+    var padL = 54, padR = 12, padT = 10, padB = 24, pw = w - padL - padR, ph = h - padT - padB;
+    var fLo = 60, fHi = 340, T = S.N / S.SR;
+    var X = function (t) { return padL + pw * t / T; }, Y = function (f) { return padT + ph * (1 - (f - fLo) / (fHi - fLo)); };
+    ctx.font = '12px "IBM Plex Mono", ui-monospace, Menlo, monospace';
+    ctx.strokeStyle = col("line"); ctx.fillStyle = col("muted"); ctx.lineWidth = 1;
+    ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    for (var f = 100; f <= 300; f += 50) {
+      ctx.beginPath(); ctx.moveTo(padL, Y(f)); ctx.lineTo(padL + pw, Y(f)); ctx.stroke();
+      ctx.fillText(f + " Hz", padL - 6, Y(f));
+    }
+    ctx.textAlign = "center"; ctx.textBaseline = "top";
+    for (var t = 0; t <= 2; t += 0.5) ctx.fillText(t.toFixed(1) + " s", X(t), padT + ph + 6);
+    var truth = function (pitch, vib) {
+      ctx.strokeStyle = col("muted"); ctx.lineWidth = 1.5; ctx.beginPath();
+      for (var px = 0; px <= pw; px += 2) {
+        var tt = T * px / pw, y = Y(pitch * (1 + 0.03 * Math.sin(2 * Math.PI * vib * tt)));
+        if (px === 0) ctx.moveTo(padL + px, y); else ctx.lineTo(padL + px, y);
+      }
+      ctx.stroke();
+    };
+    truth(LOW_PITCH, S.LOW.vibrato);
+    if (two) truth(st.p, S.HIGH.vibrato);
+    var dots = function (track, c) {
+      ctx.fillStyle = c;
+      for (var i = 0; i < track.length; i++) {
+        if (track[i] !== track[i]) continue;
+        ctx.beginPath(); ctx.arc(X(st.r.times[i]), Y(track[i]), 2.6, 0, 2 * Math.PI); ctx.fill();
+      }
+    };
+    dots(st.r.low, col("p1")); dots(st.r.high, col("p3"));
+  }
+
+  function play(label, y) {
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error("this browser has no Web Audio");
+      if (!actx) actx = new AC();
+      if (actx.state === "suspended") actx.resume();
+      if (playing) { try { playing.stop(); } catch (e) {} }
+      var peak = 0, i;
+      for (i = 0; i < y.length; i++) { var a = Math.abs(y[i]); if (a > peak) peak = a; }
+      if (peak === 0) { playing = null; $("gridStatus").textContent = "That output is silent."; return; }
+      var buf = actx.createBuffer(1, y.length, S.SR), ch = buf.getChannelData(0);
+      for (i = 0; i < y.length; i++) ch[i] = 0.6 * y[i] / peak;
+      var src = actx.createBufferSource();
+      src.buffer = buf; src.connect(actx.destination); src.start();
+      playing = src;
+      $("gridStatus").textContent = "Playing " + label + " (2 seconds).";
+      src.onended = function () { if (playing === src) $("gridStatus").textContent = ""; };
+    } catch (err) {
+      $("gridStatus").textContent = "Sound could not start: " + err.message + ".";
+    }
+  }
+
+  [["gridPlayMix", "The one microphone", function () { return st.x; }],
+   ["gridPlayLow", "True lower voice", function () { return sLow; }],
+   ["gridPlayHigh", "True higher voice", function () { return sHigh; }],
+   ["gridPlayO1", "Output, lower grid", function () { return st.r.outs[0]; }],
+   ["gridPlayO2", "Output, higher grid", function () { return st.r.outs[1]; }]].forEach(function (b) {
+    var el = document.createElement("button");
+    el.type = "button"; el.id = b[0]; el.textContent = b[1];
+    el.addEventListener("click", function () { play(b[1].toLowerCase(), b[2]()); });
+    $("gridPlay").appendChild(el);
+  });
+
+  function setMode(isTwo) {
+    two = isTwo;
+    $("gridTwo").setAttribute("aria-pressed", two ? "true" : "false");
+    $("gridOne").setAttribute("aria-pressed", two ? "false" : "true");
+    $("gridTwo").classList.toggle("primary", two);
+    $("gridOne").classList.toggle("primary", !two);
+    $("gridPlayHigh").disabled = !two;
+    compute();
+  }
+  $("gridTwo").addEventListener("click", function () { setMode(true); });
+  $("gridOne").addEventListener("click", function () { setMode(false); });
+  $("gridPitch").addEventListener("input", function () {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(function () { pending = false; compute(); });
+  });
+  window.addEventListener("resize", function () { if (st) draw(); });
+  new MutationObserver(function () { if (st) draw(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  setMode(true);
+})();
+</script>
+</body>
+</html>
